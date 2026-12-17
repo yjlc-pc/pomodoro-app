@@ -1,21 +1,28 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pomodoro_app/src/features/todos/domain/todo_store.dart';
+import 'package:pomodoro_app/src/core/theme/app_theme.dart';
+import 'package:pomodoro_app/src/features/todos/presentation/start_todo_sheet.dart';
 import 'package:provider/provider.dart';
-import 'package:pomodoro_app/src/models/todo_store.dart';
-import 'package:pomodoro_app/src/theme/app_theme.dart';
-import 'package:pomodoro_app/src/widgets/start_todo_sheet.dart';
+import 'package:pomodoro_app/l10n/app_localizations.dart';
+
+/// Collects what the sheet returns; `null` after a dismissal.
+class _Result {
+  StartTodoChoice? value;
+  bool settled = false;
+}
 
 void main() {
-  /// Opens the sheet by tapping a host button and captures the returned choice.
-  Future<void> pumpSheet(
-    WidgetTester tester,
-    TodoStore store,
-    _Result result,
-  ) async {
+  /// Opens the sheet from a host button and records what it returns.
+  Future<_Result> openSheet(WidgetTester tester, TodoStore store) async {
+    final result = _Result();
     await tester.pumpWidget(
       ChangeNotifierProvider.value(
         value: store,
         child: MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           theme: AppTheme.light(),
           home: Scaffold(
             body: Builder(
@@ -27,6 +34,7 @@ void main() {
                       showDragHandle: true,
                       builder: (_) => const StartTodoSheet(),
                     );
+                    result.settled = true;
                   },
                   child: const Text('开始'),
                 ),
@@ -38,65 +46,57 @@ void main() {
     );
     await tester.tap(find.text('开始'));
     await tester.pumpAndSettle();
+    return result;
   }
 
-  testWidgets('lists unfinished todos but not done ones', (tester) async {
-    final store = TodoStore();
-    store.add('写周报');
-    store.add('修复登录 bug');
-    store.add('已完成任务');
+  testWidgets('lists unfinished todos only; dismissing returns null', (
+    tester,
+  ) async {
+    final store = TodoStore()
+      ..add('写周报')
+      ..add('修复登录 bug')
+      ..add('已完成任务');
     store.toggle(store.items.last.id);
 
-    final result = _Result();
-    await pumpSheet(tester, store, result);
-    expect(find.text('这次专注要关联哪个待办？'), findsOneWidget);
+    final result = await openSheet(tester, store);
+    expect(result.settled, isFalse, reason: 'the sheet is still open');
+    expect(find.text('关联到哪个待办？'), findsOneWidget);
     expect(find.text('写周报'), findsOneWidget);
     expect(find.text('修复登录 bug'), findsOneWidget);
     expect(find.text('已完成任务'), findsNothing);
 
-    // Dismiss by tapping the barrier -> null (do not start).
+    // Tapping the barrier returns null: the caller must not start.
     await tester.tapAt(const Offset(10, 10));
     await tester.pumpAndSettle();
+    expect(result.settled, isTrue);
     expect(result.value, isNull);
   });
 
-  testWidgets('selecting a todo returns StartWithTodo with its id',
-      (tester) async {
-    final store = TodoStore();
-    store.add('写周报');
-    store.add('修复登录 bug');
+  testWidgets('picking a todo returns StartWithTodo carrying its id', (
+    tester,
+  ) async {
+    final store = TodoStore()
+      ..add('写周报')
+      ..add('修复登录 bug');
+    final id = store.items.first.id;
 
-    final result = _Result();
-    await pumpSheet(tester, store, result);
+    final result = await openSheet(tester, store);
     await tester.tap(find.text('写周报'));
     await tester.pumpAndSettle();
 
     expect(result.value, isA<StartWithTodo>());
-    expect((result.value! as StartWithTodo).id, store.items.first.id);
+    expect((result.value! as StartWithTodo).id, id);
   });
 
-  testWidgets('skip returns StartWithoutTodo', (tester) async {
-    final store = TodoStore();
-    store.add('写周报');
+  testWidgets('an empty store explains itself and still allows a bare start', (
+    tester,
+  ) async {
+    final result = await openSheet(tester, TodoStore());
 
-    final result = _Result();
-    await pumpSheet(tester, store, result);
-    await tester.tap(find.text('跳过，不关联直接开始'));
+    expect(find.text('没有未完成的待办，直接开始就好'), findsOneWidget);
+    await tester.tap(find.text('不关联待办'));
     await tester.pumpAndSettle();
 
     expect(result.value, isA<StartWithoutTodo>());
   });
-
-  testWidgets('shows empty hint when there are no unfinished todos',
-      (tester) async {
-    final store = TodoStore();
-    final result = _Result();
-    await pumpSheet(tester, store, result);
-    expect(find.text('没有未完成的待办，直接开始吧'), findsOneWidget);
-    expect(find.text('跳过，不关联直接开始'), findsOneWidget);
-  });
-}
-
-class _Result {
-  StartTodoChoice? value;
 }

@@ -1,0 +1,22 @@
+name: m3e_player
+description: Embeddable Material 3 Expressive media player widget for Flutter. Headless controller + mini player + full player page, zero native dependencies.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.8.0
+  flutter: ">=3.32.0"
+
+# The core package intentionally has NO native dependencies. Playback is
+# supplied through the PlaybackEngine interface, so hosts can wire up
+# media_kit, just_audio, a platform channel, or a test double without dragging
+# native build requirements into their app. See `m3e_player_media_kit` for the
+# batteries-included adapter.
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0

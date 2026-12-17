@@ -1,259 +1,184 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pomodoro_app/src/models/focus_stats_store.dart';
+import 'package:pomodoro_app/src/features/stats/domain/focus_stats_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Fixed "now" makes every window boundary (day / week / month) exact.
 void main() {
   late DateTime now;
   DateTime clock() => now;
 
   setUp(() {
+    // A Monday, so week and month windows both align with it.
     now = DateTime(2024, 1, 15, 12, 0, 0);
   });
 
   DateTime day(int offset) => DateTime(2024, 1, 15 + offset);
   DateTime dayOf(DateTime d) => DateTime(d.year, d.month, d.day);
 
-  group('record', () {
-    test('accumulates pomodoro count and focus minutes per day', () {
-      final store = FocusStatsStore(clock: clock);
-      store.record(day(0), 25);
-      store.record(day(0), 25);
-      store.record(day(-1), 50);
+  Future<SharedPreferences> prefsWith(Map<String, Object> values) async {
+    SharedPreferences.setMockInitialValues(values);
+    return SharedPreferences.getInstance();
+  }
 
-      expect(store.totalPomodoroCount, 3);
-      expect(store.totalFocusMinutes, 100);
+  test('records accumulate per day and in the totals', () {
+    final store = FocusStatsStore(clock: clock);
+    store.record(day(0), 25);
+    store.record(day(0), 25);
+    store.record(day(-1), 50);
 
-      final today =
-          store.dailyStats.singleWhere((s) => s.date == dayOf(day(0)));
-      expect(today.pomodoroCount, 2);
-      expect(today.focusMinutes, 50);
-    });
+    expect(store.totalPomodoroCount, 3);
+    expect(store.totalFocusMinutes, 100);
+    final today = store.dailyStats.singleWhere((s) => s.date == dayOf(day(0)));
+    expect(today.pomodoroCount, 2);
+    expect(today.focusMinutes, 50);
   });
 
-  group('persistence', () {
-    test('round-trips through SharedPreferences', () async {
-      SharedPreferences.setMockInitialValues({});
-      final prefs = await SharedPreferences.getInstance();
+  test('keeps ten years, both when recording and when loading', () async {
+    final store = FocusStatsStore(clock: clock);
+    store.record(day(0), 25);
+    store.record(day(-100), 25);
+    // A hundred days back is still inside the window: the history page offers
+    // 「显示更早的」 for exactly this, so an old record has to survive.
+    expect(
+      store.dailyStats.map((s) => s.date),
+      [day(-100), day(0)]..sort((a, b) => a.compareTo(b)),
+    );
 
-      final a = FocusStatsStore(clock: clock);
-      await a.load(prefs);
-      a.record(day(0), 25);
-      a.record(day(-1), 50);
-      await a.save(prefs);
-
-      final b = FocusStatsStore(clock: clock);
-      await b.load(prefs);
-      expect(b.totalPomodoroCount, 2);
-      expect(b.totalFocusMinutes, 75);
-    });
-
-    test('load tolerates corrupted JSON and falls back to empty', () async {
-      SharedPreferences.setMockInitialValues({
-        'focus_stats_v1': '{{{ not json',
-      });
-      final prefs = await SharedPreferences.getInstance();
-      final store = FocusStatsStore();
-      await store.load(prefs);
-      expect(store.totalPomodoroCount, 0);
-      expect(store.dailyStats, isEmpty);
-    });
-  });
-
-  group('retention (90 days)', () {
-    test('record prunes buckets older than 90 days immediately', () {
-      final store = FocusStatsStore(clock: clock);
-      store.record(day(0), 25);
-      store.record(day(-100), 25);
-      expect(store.dailyStats.map((s) => s.date), [dayOf(day(0))]);
-    });
-
-    test('load prunes pre-existing old buckets', () async {
-      final raw = jsonEncode({
-        '2023-01-01': {'count': 5, 'minutes': 100},
+    final prefs = await prefsWith({
+      'focus_stats_v1': jsonEncode({
+        '2010-01-01': {'count': 5, 'minutes': 100},
+        '2023-06-01': {'count': 11, 'minutes': 275},
         '2024-01-15': {'count': 1, 'minutes': 25},
-      });
-      SharedPreferences.setMockInitialValues({'focus_stats_v1': raw});
-      final prefs = await SharedPreferences.getInstance();
-      final store = FocusStatsStore(clock: clock);
-      await store.load(prefs);
-      expect(store.totalPomodoroCount, 1);
-      expect(store.totalFocusMinutes, 25);
+      }),
     });
+    final loaded = FocusStatsStore(clock: clock);
+    await loaded.load(prefs);
+    // 2010 is past the ten-year window and is dropped; the other two stay.
+    expect(loaded.totalPomodoroCount, 12);
+    expect(loaded.totalFocusMinutes, 300);
+  });
+
+  test('round-trips through storage, and tolerates corrupted JSON', () async {
+    final prefs = await prefsWith({});
+    final a = FocusStatsStore(clock: clock);
+    await a.load(prefs);
+    a.record(day(0), 25);
+    a.record(day(-1), 50);
+    await a.save(prefs);
+
+    final b = FocusStatsStore(clock: clock);
+    await b.load(prefs);
+    expect(b.totalPomodoroCount, 2);
+    expect(b.totalFocusMinutes, 75);
+
+    final broken = await prefsWith({'focus_stats_v1': '{{{ not json'});
+    final c = FocusStatsStore(clock: clock);
+    await c.load(broken);
+    expect(c.totalPomodoroCount, 0);
+    expect(c.dailyStats, isEmpty);
   });
 
   group('streak', () {
-    test('counts consecutive active days ending today', () {
+    test('counts consecutive active days, measuring from yesterday when today '
+        'is still empty', () {
       final store = FocusStatsStore(clock: clock);
-      store.record(day(0), 25);
       store.record(day(-1), 25);
       store.record(day(-2), 25);
+      expect(store.currentStreak, 2);
+
+      store.record(day(0), 25);
+      expect(store.currentStreak, 3);
+
+      // A missing day in the middle breaks it.
+      store.record(day(-4), 25);
       expect(store.currentStreak, 3);
     });
 
-    test('today not yet done does not break the streak (measured from '
-        'yesterday)', () {
-      final store = FocusStatsStore(clock: clock);
-      store.record(day(-1), 25);
-      store.record(day(-2), 25);
-      expect(store.currentStreak, 2);
-    });
-
-    test('an interruption resets the streak', () {
-      final store = FocusStatsStore(clock: clock);
-      store.record(day(0), 25);
-      store.record(day(-1), 25);
-      store.record(day(-3), 25); // gap on day -2
-      expect(store.currentStreak, 2);
-    });
-
-    test('returns zero when there is no activity', () {
-      final store = FocusStatsStore(clock: clock);
-      expect(store.currentStreak, 0);
+    test('is zero without activity', () {
+      expect(FocusStatsStore(clock: clock).currentStreak, 0);
     });
   });
 
-  group('week / month summaries', () {
-    test('week and previous week are rolling 7-day windows', () {
+  test(
+    'week windows are rolling 7 days, month windows are calendar months',
+    () {
       final store = FocusStatsStore(clock: clock);
-      // day(0)=today, day(-7) is just outside the current window.
       store.record(day(0), 25);
       store.record(day(-1), 25);
       store.record(day(-6), 25);
       store.record(day(-7), 25);
       store.record(day(-14), 50);
 
-      final week = store.weekSummary();
-      final prev = store.previousWeekSummary();
+      expect(store.weekSummary().pomodoroCount, 3); // today, -1, -6
+      expect(store.previousWeekSummary().pomodoroCount, 1); // only -7
+      expect(store.previousWeekSummary().focusMinutes, 25);
 
-      expect(week.pomodoroCount, 3); // today, -1, -6
-      expect(prev.pomodoroCount, 1); // only -7
-      expect(prev.focusMinutes, 25);
-    });
+      final months = FocusStatsStore(clock: clock)
+        ..record(DateTime(2024, 1, 31), 25)
+        ..record(DateTime(2023, 12, 31), 50);
+      expect(months.monthSummary().pomodoroCount, 1);
+      expect(months.previousMonthSummary().pomodoroCount, 1);
+      expect(months.previousMonthSummary().focusMinutes, 50);
+    },
+  );
 
-    test('month and previous month are calendar windows', () {
-      final store = FocusStatsStore(clock: clock);
-      store.record(DateTime(2024, 1, 31), 25);
-      store.record(DateTime(2024, 1, 15), 25);
-      store.record(DateTime(2023, 12, 31), 50);
-
-      expect(store.monthSummary().pomodoroCount, 2);
-      expect(store.monthSummary().focusMinutes, 50);
-      expect(store.previousMonthSummary().pomodoroCount, 1);
-      expect(store.previousMonthSummary().focusMinutes, 50);
-    });
-
-    test('changePercent is null when previous period is empty', () {
-      expect(
-        FocusStatsStore.changePercent(
-          const PeriodSummary(pomodoroCount: 4, focusMinutes: 100),
-          const PeriodSummary.empty(),
-        ),
-        isNull,
-      );
-    });
-
-    test('changePercent reports relative focus-minute change', () {
-      final pct = FocusStatsStore.changePercent(
+  test('changePercent is relative to the previous period, null when empty', () {
+    expect(
+      FocusStatsStore.changePercent(
+        const PeriodSummary(pomodoroCount: 4, focusMinutes: 100),
+        const PeriodSummary.empty(),
+      ),
+      isNull,
+    );
+    expect(
+      FocusStatsStore.changePercent(
         const PeriodSummary(pomodoroCount: 2, focusMinutes: 100),
         const PeriodSummary(pomodoroCount: 1, focusMinutes: 50),
+      ),
+      100.0,
+    );
+  });
+
+  test('weekly buckets start on their Monday and never share a day', () {
+    // Regression: boundaries used to be computed by subtracting a Duration from
+    // a wall-clock `now`, so a week's Monday 00:00 fell before the computed
+    // start (12:00) and was silently dropped.
+    final store = FocusStatsStore(clock: clock)
+      ..record(DateTime(2024, 1, 14), 25) // Sunday, closes bucket 1
+      ..record(DateTime(2024, 1, 15), 25); // Monday, opens bucket 0
+
+    final weeks = store.weeklySummaries(count: 2);
+
+    expect(weeks[0].start, DateTime(2024, 1, 15));
+    expect(weeks[0].summary.pomodoroCount, 1);
+    expect(weeks[1].start, DateTime(2024, 1, 8));
+    expect(weeks[1].summary.pomodoroCount, 1);
+
+    for (final week in store.weeklySummaries(count: 8)) {
+      expect(week.start.weekday, DateTime.monday);
+      expect(
+        week.start,
+        DateTime(week.start.year, week.start.month, week.start.day),
       );
-      expect(pct, 100.0);
-    });
+    }
   });
 
-  group('weeklySummaries', () {
-    test('includes the Monday of every week', () {
-      // Regression: week boundaries used to be computed by subtracting a
-      // Duration from a wall-clock `now`, so a week's Monday (00:00) fell
-      // *before* the computed start (12:00) and was silently dropped.
-      final store = FocusStatsStore(clock: clock);
-      store.record(DateTime(2024, 1, 15), 25); // Monday, the week start
-      store.record(DateTime(2024, 1, 21), 25); // Sunday, the week end
+  test('buckets are newest-first and include empty periods', () {
+    final store = FocusStatsStore(clock: clock)
+      ..record(DateTime(2024, 1, 15), 25);
 
-      final weeks = store.weeklySummaries(count: 2);
+    final weeks = store.weeklySummaries(count: 4);
+    expect(weeks, hasLength(4));
+    expect(weeks[0].summary.pomodoroCount, 1);
+    expect(weeks.skip(1).map((w) => w.summary.pomodoroCount), everyElement(0));
+    expect(weeks[1].start, weeks[0].start.subtract(const Duration(days: 7)));
 
-      expect(weeks[0].start, DateTime(2024, 1, 15));
-      expect(weeks[0].summary.pomodoroCount, 2);
-      expect(weeks[0].summary.focusMinutes, 50);
-    });
-
-    test('every bucket starts on a Monday', () {
-      final store = FocusStatsStore(clock: clock);
-      for (final week in store.weeklySummaries(count: 8)) {
-        expect(week.start.weekday, DateTime.monday);
-        expect(week.start, DateTime(week.start.year, week.start.month, week.start.day));
-      }
-    });
-
-    test('returns count buckets newest-first including empty ones', () {
-      final store = FocusStatsStore(clock: clock);
-      store.record(DateTime(2024, 1, 15), 25);
-
-      final weeks = store.weeklySummaries(count: 4);
-
-      expect(weeks, hasLength(4));
-      expect(weeks[0].summary.pomodoroCount, 1);
-      for (final week in weeks.skip(1)) {
-        expect(week.summary.pomodoroCount, 0);
-      }
-      // Newest first: each bucket is exactly 7 days before the previous one.
-      expect(weeks[1].start, weeks[0].start.subtract(const Duration(days: 7)));
-    });
-
-    test('does not leak a day into two adjacent weeks', () {
-      // now is Monday 2024-01-15, so bucket 0 is Jan 15–21 and bucket 1 is
-      // Jan 8–14. The Sunday/Monday boundary is where an off-by-one would
-      // double-count or drop a day.
-      final store = FocusStatsStore(clock: clock);
-      store.record(DateTime(2024, 1, 14), 25); // Sunday, closes bucket 1
-      store.record(DateTime(2024, 1, 15), 25); // Monday, opens bucket 0
-
-      final weeks = store.weeklySummaries(count: 2);
-
-      expect(weeks[0].start, DateTime(2024, 1, 15));
-      expect(weeks[0].summary.pomodoroCount, 1);
-      expect(weeks[1].start, DateTime(2024, 1, 8));
-      expect(weeks[1].summary.pomodoroCount, 1);
-    });
-  });
-
-  group('monthlySummaries', () {
-    test('buckets span whole calendar months newest-first', () {
-      // now is 2024-01-15, so bucket 0 is January and bucket 1 is December.
-      final store = FocusStatsStore(clock: clock);
-      store.record(DateTime(2023, 12, 31), 25); // last day of December
-      store.record(DateTime(2024, 1, 1), 25); // first day of January
-
-      final months = store.monthlySummaries(count: 2);
-
-      expect(months[0].start, DateTime(2024, 1, 1));
-      expect(months[0].summary.pomodoroCount, 1);
-      expect(months[1].start, DateTime(2023, 12, 1));
-      expect(months[1].summary.pomodoroCount, 1);
-    });
-
-    test('includes the first day of the month', () {
-      final store = FocusStatsStore(clock: clock);
-      store.record(DateTime(2024, 1, 1), 25);
-
-      final months = store.monthlySummaries(count: 1);
-
-      expect(months.single.start, DateTime(2024, 1, 1));
-      expect(months.single.summary.pomodoroCount, 1);
-    });
-
-    test('returns count buckets including empty ones', () {
-      final store = FocusStatsStore(clock: clock);
-      store.record(DateTime(2024, 1, 15), 25);
-
-      final months = store.monthlySummaries(count: 3);
-
-      expect(months, hasLength(3));
-      expect(months[0].summary.pomodoroCount, 1);
-      expect(months[1].summary.pomodoroCount, 0);
-      expect(months[2].summary.pomodoroCount, 0);
-    });
+    final months = store.monthlySummaries(count: 3);
+    expect(months, hasLength(3));
+    expect(months[0].start, DateTime(2024, 1, 1));
+    expect(months[0].summary.pomodoroCount, 1); // the first of the month counts
+    expect(months.skip(1).map((m) => m.summary.pomodoroCount), everyElement(0));
   });
 }

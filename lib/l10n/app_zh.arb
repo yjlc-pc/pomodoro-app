@@ -1,0 +1,36 @@
+{
+  "@@locale": "zh",
+  "appTitle": "番茄钟",
+  "navTimer": "计时",
+  "navTodo": "待办",
+  "navStats": "统计",
+  "navHistory": "历史",
+  "settings": "设置",
+  "reset": "重置",
+  "skip": "跳过",
+  "pause": "暂停",
+  "start": "开始",
+  "startFocus": "开始专注",
+  "startBreak": "开始休息",
+  "resume": "继续",
+  "todoHeading": "待办",
+  "alreadyFocusing": "已经在专注里了，先暂停或结束这一轮",
+  "discardRoundTitle": "作废本轮？",
+  "discardRoundBody": "这一轮还有 {left} 没走完，作废后不会记入统计。",
+  "@discardRoundBody": {
+    "placeholders": {
+      "left": {"type": "String"}
+    }
+  },
+  "keepFocusing": "继续专注",
+  "discard": "作废",
+  "switchPhaseTitle": "切换到{phase}？",
+  "@switchPhaseTitle": {
+    "placeholders": {
+      "phase": {"type": "String"}
+    }
+  },
+  "switchPhaseBody": "当前这一段还没走完，切换会结束它，已计的时间不会记入统计。",
+  "cancel": "取消",
+  "switchAction": "切换"
+}

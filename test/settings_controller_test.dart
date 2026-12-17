@@ -1,24 +1,24 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pomodoro_app/src/settings/settings_controller.dart';
-import 'package:pomodoro_app/src/timer/pomodoro_settings.dart';
+import 'package:pomodoro_app/src/features/settings/domain/settings_controller.dart';
+import 'package:pomodoro_app/src/features/timer/domain/pomodoro_settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  Future<SharedPreferences> emptyPrefs() async {
-    SharedPreferences.setMockInitialValues({});
+  Future<SharedPreferences> prefsWith(Map<String, Object> values) async {
+    SharedPreferences.setMockInitialValues(values);
     return SharedPreferences.getInstance();
   }
 
-  group('load', () {
-    test('falls back to defaults when nothing is stored', () async {
-      final controller = SettingsController();
-      await controller.load(await emptyPrefs());
+  Future<SharedPreferences> emptyPrefs() => prefsWith({});
 
-      expect(controller.settings, const PomodoroSettings());
-    });
+  test(
+    'loads defaults, then every persisted value, dropping the orphaned key',
+    () async {
+      final fresh = SettingsController();
+      await fresh.load(await emptyPrefs());
+      expect(fresh.settings, const PomodoroSettings());
 
-    test('reads every persisted value', () async {
-      SharedPreferences.setMockInitialValues({
+      final prefs = await prefsWith({
         'focus_minutes': 45,
         'short_break_minutes': 8,
         'long_break_minutes': 20,
@@ -26,114 +26,109 @@ void main() {
         'auto_start_breaks': true,
         'auto_start_focus': true,
         'sound_enabled': false,
+        'always_on_screen': true,
       });
-      final controller = SettingsController();
+      final loaded = SettingsController();
+      await loaded.load(prefs);
 
-      await controller.load(await SharedPreferences.getInstance());
-
-      expect(controller.settings.focusMinutes, 45);
-      expect(controller.settings.shortBreakMinutes, 8);
-      expect(controller.settings.longBreakMinutes, 20);
-      expect(controller.settings.sessionsBeforeLongBreak, 3);
-      expect(controller.settings.autoStartBreaks, isTrue);
-      expect(controller.settings.autoStartFocus, isTrue);
-      expect(controller.settings.soundEnabled, isFalse);
-    });
-
-    test('drops the orphaned always_on_screen key', () async {
-      SharedPreferences.setMockInitialValues({'always_on_screen': true});
-      final prefs = await SharedPreferences.getInstance();
-
-      await SettingsController().load(prefs);
-
+      expect(loaded.settings.focusMinutes, 45);
+      expect(loaded.settings.shortBreakMinutes, 8);
+      expect(loaded.settings.longBreakMinutes, 20);
+      expect(loaded.settings.sessionsBeforeLongBreak, 3);
+      expect(loaded.settings.autoStartBreaks, isTrue);
+      expect(loaded.settings.autoStartFocus, isTrue);
+      expect(loaded.settings.soundEnabled, isFalse);
+      // A key from a feature that no longer exists is cleaned up on load.
       expect(prefs.containsKey('always_on_screen'), isFalse);
-    });
+    },
+  );
+
+  test('update notifies only on a real change and writes through', () async {
+    final prefs = await emptyPrefs();
+    final controller = SettingsController();
+    await controller.load(prefs);
+    var notified = 0;
+    controller.addListener(() => notified++);
+
+    await controller.update(controller.settings.copyWith(focusMinutes: 40));
+    await controller.update(controller.settings); // no-op
+    expect(controller.settings.focusMinutes, 40);
+    expect(notified, 1);
+    expect(prefs.getInt('focus_minutes'), 40);
+
+    await controller.update(
+      controller.settings.copyWith(
+        longBreakMinutes: 30,
+        sessionsBeforeLongBreak: 6,
+        soundEnabled: false,
+      ),
+    );
+    expect(prefs.getInt('long_break_minutes'), 30);
+    expect(prefs.getInt('sessions_before_long_break'), 6);
+    expect(prefs.getBool('sound_enabled'), isFalse);
+
+    // A restart reads the same values back.
+    final restarted = SettingsController();
+    await restarted.load(prefs);
+    expect(restarted.settings.sessionsBeforeLongBreak, 6);
+    expect(restarted.settings.longBreakMinutes, 30);
+
+    // Listeners see the new value, which is how the live timer gets updated.
+    final seen = <int>[];
+    controller.addListener(() => seen.add(controller.settings.focusMinutes));
+    await controller.update(controller.settings.copyWith(focusMinutes: 60));
+    await controller.update(controller.settings.copyWith(focusMinutes: 15));
+    expect(seen, [60, 15]);
   });
 
-  group('update', () {
-    test('replaces the live value and notifies listeners', () async {
-      final controller = SettingsController();
-      await controller.load(await emptyPrefs());
-      var notified = 0;
-      controller.addListener(() => notified++);
+  test('background: image and opacity persist, clamp, and clear', () async {
+    final prefs = await emptyPrefs();
+    final controller = SettingsController();
+    await controller.load(prefs);
 
-      await controller.update(
-        controller.settings.copyWith(focusMinutes: 50),
-      );
+    expect(controller.hasBackground, isFalse);
+    expect(
+      controller.backgroundOpacity,
+      SettingsController.defaultBackgroundOpacity,
+    );
 
-      expect(controller.settings.focusMinutes, 50);
-      expect(notified, 1);
-    });
+    await controller.setBackgroundImage('/tmp/wall.png');
+    expect(controller.hasBackground, isTrue);
+    expect(prefs.getString('background_image_path'), '/tmp/wall.png');
 
-    test('is a no-op when nothing actually changed', () async {
-      final controller = SettingsController();
-      await controller.load(await emptyPrefs());
-      var notified = 0;
-      controller.addListener(() => notified++);
+    await controller.setBackgroundOpacity(1.8);
+    expect(controller.backgroundOpacity, 1.0);
+    await controller.setBackgroundOpacity(-3);
+    expect(controller.backgroundOpacity, 0.0);
+    await controller.setBackgroundOpacity(0.65);
 
-      await controller.update(controller.settings.copyWith(focusMinutes: 26));
-      await controller.update(controller.settings);
+    final restarted = SettingsController();
+    await restarted.load(prefs);
+    expect(restarted.backgroundImagePath, '/tmp/wall.png');
+    expect(restarted.backgroundOpacity, 0.65);
 
-      expect(notified, 1, reason: 'only the real change should notify');
-    });
-
-    test('writes through to storage', () async {
-      final prefs = await emptyPrefs();
-      final controller = SettingsController();
-      await controller.load(prefs);
-
-      await controller.update(
-        controller.settings.copyWith(
-          focusMinutes: 40,
-          longBreakMinutes: 30,
-          soundEnabled: false,
-        ),
-      );
-
-      expect(prefs.getInt('focus_minutes'), 40);
-      expect(prefs.getInt('long_break_minutes'), 30);
-      expect(prefs.getBool('sound_enabled'), isFalse);
-    });
-
-    test('round-trips through a fresh controller', () async {
-      final prefs = await emptyPrefs();
-      final first = SettingsController();
-      await first.load(prefs);
-      await first.update(
-        first.settings.copyWith(sessionsBeforeLongBreak: 6),
-      );
-
-      final second = SettingsController();
-      await second.load(prefs);
-
-      expect(second.settings.sessionsBeforeLongBreak, 6);
-    });
-
-    test('does not persist before load has run', () async {
-      final prefs = await emptyPrefs();
-      final controller = SettingsController();
-
-      await controller.update(
-        controller.settings.copyWith(focusMinutes: 33),
-      );
-
-      expect(controller.settings.focusMinutes, 33);
-      expect(prefs.getInt('focus_minutes'), isNull);
-    });
+    await controller.setBackgroundImage(null);
+    expect(controller.hasBackground, isFalse);
+    expect(prefs.containsKey('background_image_path'), isFalse);
+    expect(
+      controller.backgroundOpacity,
+      0.65,
+      reason: 'clearing the image keeps the chosen strength',
+    );
   });
 
-  group('timer wiring', () {
-    test('a controller listener can push settings into a live consumer',
-        () async {
-      final controller = SettingsController();
-      await controller.load(await emptyPrefs());
-      final seen = <int>[];
-      controller.addListener(() => seen.add(controller.settings.focusMinutes));
+  test('does not persist before load has run', () async {
+    final prefs = await emptyPrefs();
+    final controller = SettingsController();
 
-      await controller.update(controller.settings.copyWith(focusMinutes: 60));
-      await controller.update(controller.settings.copyWith(focusMinutes: 15));
+    await controller.update(controller.settings.copyWith(focusMinutes: 33));
+    await controller.setBackgroundImage('/tmp/wall.png');
+    await controller.setBackgroundOpacity(0.8);
 
-      expect(seen, [60, 15]);
-    });
+    expect(controller.settings.focusMinutes, 33);
+    expect(controller.hasBackground, isTrue);
+    expect(controller.backgroundOpacity, 0.8);
+    expect(prefs.getInt('focus_minutes'), isNull);
+    expect(prefs.containsKey('background_image_path'), isFalse);
   });
 }

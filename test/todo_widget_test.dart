@@ -1,254 +1,217 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pomodoro_app/src/features/todos/domain/todo_store.dart';
+import 'package:pomodoro_app/src/features/music/domain/music_controller.dart';
+import 'package:pomodoro_app/src/features/todos/presentation/todo_screen.dart';
+import 'package:pomodoro_app/src/core/theme/app_theme.dart';
+import 'package:pomodoro_app/src/features/timer/domain/pomodoro_settings.dart';
+import 'package:pomodoro_app/src/features/timer/domain/pomodoro_timer.dart';
+import 'package:pomodoro_app/src/core/widgets/animated_check.dart';
 import 'package:provider/provider.dart';
-import 'package:pomodoro_app/src/audio/ambient_player.dart';
-import 'package:pomodoro_app/src/models/todo_store.dart';
-import 'package:pomodoro_app/src/screens/todo_screen.dart';
-import 'package:pomodoro_app/src/timer/pomodoro_settings.dart';
-import 'package:pomodoro_app/src/timer/pomodoro_timer.dart';
-import 'package:pomodoro_app/src/theme/app_theme.dart';
-import 'package:pomodoro_app/src/widgets/animated_check.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/silent_music.dart';
+import 'package:pomodoro_app/l10n/app_localizations.dart';
+
 void main() {
-  late DateTime now;
-  DateTime clock() => now;
+  const emptyHint = '还没有待办，在上面输入框写点什么';
 
-  Future<Widget> wrap({
+  Future<void> pumpTodoScreen(
+    WidgetTester tester, {
     TodoStore? todoStore,
-    double width = 800,
+    double width = 400,
+    double height = 1200,
   }) async {
-    SharedPreferences.setMockInitialValues({});
-    final prefs = await SharedPreferences.getInstance();
-    final store = todoStore ?? TodoStore();
-    await store.load(prefs);
-    return MultiProvider(
-      providers: [
-        ChangeNotifierProvider.value(value: store),
-        ChangeNotifierProvider.value(
-          value: PomodoroTimer(
-            const PomodoroSettings(focusMinutes: 25),
-            clock: clock,
-          ),
-        ),
-        ChangeNotifierProvider.value(
-          value: AmbientPlayer(engine: _StubAmbientEngine()),
-        ),
-      ],
-      child: MaterialApp(
-        theme: AppTheme.light(),
-        home: const TodoScreen(),
-      ),
-    );
-  }
-
-  setUp(() {
-    now = DateTime(2024, 1, 1, 12, 0, 0);
-  });
-
-  Future<void> setSurfaceSize(WidgetTester tester, double width,
-      [double height = 800]) async {
+    // Tall viewport so the todo section is inside the lazily-built slivers.
     tester.view.physicalSize = Size(width, height);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
+
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final store = todoStore ?? TodoStore();
+    await store.load(await SharedPreferences.getInstance());
+
+    final timer = PomodoroTimer(
+      const PomodoroSettings(focusMinutes: 25),
+      clock: () => DateTime(2024, 1, 1, 12),
+    );
+    addTearDown(timer.dispose);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: store),
+          ChangeNotifierProvider.value(value: timer),
+          ChangeNotifierProvider<MusicController>(
+            create: (_) => silentMusicController(),
+          ),
+        ],
+        child: MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: AppTheme.light(),
+          home: const TodoScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
   }
 
-  testWidgets('shows empty state when there are no todos', (tester) async {
-    // Tall viewport so the todo section is inside the lazily-built slivers
-    // (timer + audio bar occupy the top of the page).
-    await setSurfaceSize(tester, 400, 1200);
-    await tester.pumpWidget(await wrap());
-    await tester.pump();
-    expect(find.text('还没有待办，点右下角 + 添加一个吧'), findsOneWidget);
-  });
+  testWidgets('shows an empty hint, then lists a todo added inline', (
+    tester,
+  ) async {
+    await pumpTodoScreen(tester);
+    expect(find.text(emptyHint), findsOneWidget);
 
-  testWidgets('adds a todo via the FAB dialog', (tester) async {
-    await setSurfaceSize(tester, 400, 1200);
-    await tester.pumpWidget(await wrap());
-    await tester.pump();
-
-    await tester.tap(find.byType(FloatingActionButton));
-    await tester.pumpAndSettle();
-    expect(find.text('新增待办'), findsOneWidget);
-
+    // No dialog: the field at the top of the list takes the title and Enter
+    // commits it.
     await tester.enterText(find.byType(TextField), '完成报告');
-    await tester.tap(find.text('添加'));
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
 
     expect(find.text('完成报告'), findsOneWidget);
-    expect(find.text('还没有待办，点右下角 + 添加一个吧'), findsNothing);
+    expect(find.text(emptyHint), findsNothing);
+    // The field empties itself and stays put for the next entry.
+    expect(find.byType(TextField), findsOneWidget);
   });
 
-  testWidgets('toggle marks the todo done and moves it below pending ones',
-      (tester) async {
-    final store = TodoStore();
-    store.add('任务A');
-    store.add('任务B');
-    // Tall narrow viewport so both list items are built (lazy slivers).
-    await setSurfaceSize(tester, 400, 1200);
-    await tester.pumpWidget(await wrap(todoStore: store));
-    await tester.pump();
-
-    // Both pending initially.
+  testWidgets('toggling sorts a todo below the pending ones; swiping deletes', (
+    tester,
+  ) async {
+    final store = TodoStore()
+      ..add('任务A')
+      ..add('任务B');
+    await pumpTodoScreen(tester, todoStore: store);
     expect(find.text('任务A'), findsOneWidget);
-    expect(find.text('任务B'), findsOneWidget);
 
-    // Toggle the first (A) via its checkbox.
     await tester.tap(find.byType(AnimatedCheck).first);
     await tester.pumpAndSettle();
-
-    expect(store.items.first.title, '任务B');
-    expect(store.items.last.title, '任务A');
+    expect(store.items.map((e) => e.title), ['任务B', '任务A']);
     expect(store.items.last.done, isTrue);
-  });
 
-  testWidgets('swipe deletes a todo', (tester) async {
-    final store = TodoStore();
-    store.add('临时任务');
-    await setSurfaceSize(tester, 400, 1200);
-    await tester.pumpWidget(await wrap(todoStore: store));
-    await tester.pump();
-
-    expect(find.text('临时任务'), findsOneWidget);
-    await tester.drag(find.text('临时任务'), const Offset(-500, 0));
+    await tester.drag(find.text('任务B'), const Offset(-500, 0));
     await tester.pumpAndSettle();
+    expect(store.items.map((e) => e.title), ['任务A']);
 
+    // The done entry is folded behind the header, so expand it to swipe it too.
+    await tester.tap(find.text('已完成 1 项'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.text('任务A'), const Offset(-500, 0));
+    await tester.pumpAndSettle();
     expect(store.items, isEmpty);
-    expect(find.text('临时任务'), findsNothing);
-    expect(find.text('还没有待办，点右下角 + 添加一个吧'), findsOneWidget);
+    expect(find.text(emptyHint), findsOneWidget);
   });
 
-  testWidgets('narrow layout renders list tiles, wide layout renders grid',
-      (tester) async {
+  testWidgets('narrow renders a list, wide renders a card grid', (
+    tester,
+  ) async {
     final store = TodoStore();
     for (var i = 0; i < 8; i++) {
       store.add('任务$i');
     }
 
-    // Narrow: single-column list.
-    await setSurfaceSize(tester, 400);
-    await tester.pumpWidget(await wrap(todoStore: store));
-    await tester.pump();
+    await pumpTodoScreen(tester, todoStore: store);
     expect(find.byType(AnimatedCheck), findsWidgets);
     expect(find.byType(Card), findsNothing);
 
-    // Wide: multi-column grid. Both variants now use a Checkbox (the card used
-    // to use a bespoke icon), so the card-ness is what distinguishes them.
-    await setSurfaceSize(tester, 1200);
-    await tester.pumpWidget(await wrap(todoStore: store));
-    await tester.pump();
+    // The card is what distinguishes the two layouts; both use AnimatedCheck.
+    await pumpTodoScreen(tester, todoStore: store, width: 1200);
     expect(find.byType(AnimatedCheck), findsWidgets);
     expect(find.byType(Card), findsWidgets);
   });
 
-  group('collapsing completed todos', () {
-    Future<TodoStore> storeWithOneDone() async {
-      final store = TodoStore();
-      store.add('未完成的事');
-      store.add('已经做完的事');
-      store.toggle(store.items[1].id);
-      return store;
-    }
+  testWidgets('completed todos collapse behind a header, and expand on tap', (
+    tester,
+  ) async {
+    final store = TodoStore()
+      ..add('未完成的事')
+      ..add('已经做完的事');
+    store.toggle(store.items[1].id);
 
-    testWidgets('hides done entries behind a header on narrow screens',
-        (tester) async {
-      final store = await storeWithOneDone();
-      await setSurfaceSize(tester, 400, 1200);
-      await tester.pumpWidget(await wrap(todoStore: store));
-      await tester.pump();
+    await pumpTodoScreen(tester, todoStore: store);
+    expect(find.text('未完成的事'), findsOneWidget);
+    expect(find.text('已经做完的事'), findsNothing);
+    expect(find.text('已完成 1 项'), findsOneWidget);
 
-      expect(find.text('未完成的事'), findsOneWidget);
-      expect(find.text('已经做完的事'), findsNothing);
-      expect(find.text('已完成 1 项'), findsOneWidget);
-    });
+    await tester.tap(find.text('已完成 1 项'));
+    await tester.pumpAndSettle();
+    expect(find.text('已经做完的事'), findsOneWidget);
 
-    testWidgets('expands and collapses when the header is tapped',
-        (tester) async {
-      final store = await storeWithOneDone();
-      await setSurfaceSize(tester, 400, 1200);
-      await tester.pumpWidget(await wrap(todoStore: store));
-      await tester.pump();
+    await tester.tap(find.text('收起已完成'));
+    await tester.pumpAndSettle();
+    expect(find.text('已经做完的事'), findsNothing);
 
-      await tester.tap(find.text('已完成 1 项'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('已经做完的事'), findsOneWidget);
-      expect(find.text('收起已完成'), findsOneWidget);
-
-      await tester.tap(find.text('收起已完成'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('已经做完的事'), findsNothing);
-    });
-
-    testWidgets('shows no header when nothing is completed', (tester) async {
-      final store = TodoStore();
-      store.add('未完成的事');
-      await setSurfaceSize(tester, 400, 1200);
-      await tester.pumpWidget(await wrap(todoStore: store));
-      await tester.pump();
-
-      expect(find.textContaining('已完成'), findsNothing);
-      expect(find.text('未完成的事'), findsOneWidget);
-    });
-
-    testWidgets('stays collapsed on the wide grid layout', (tester) async {
-      // A card grid has no "below the fold" to hide behind, and the wide layout
-      // is not given collapseDone at all.
-      final store = await storeWithOneDone();
-      await setSurfaceSize(tester, 1200, 1200);
-      await tester.pumpWidget(await wrap(todoStore: store));
-      await tester.pump();
-
-      expect(find.text('已经做完的事'), findsOneWidget);
-      expect(find.text('已完成 1 项'), findsNothing);
-    });
-
-    testWidgets('collapses again after a rebuild', (tester) async {
-      final store = await storeWithOneDone();
-      await setSurfaceSize(tester, 400, 1200);
-      await tester.pumpWidget(await wrap(todoStore: store));
-      await tester.pump();
-      await tester.tap(find.text('已完成 1 项'));
-      await tester.pumpAndSettle();
-      expect(find.text('已经做完的事'), findsOneWidget);
-
-      // The expansion is intentionally not persisted. Pumping an identical tree
-      // would reuse the existing State, so unmount first — that is what a
-      // restart actually looks like to the widget.
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
-      await tester.pumpWidget(await wrap(todoStore: store));
-      await tester.pumpAndSettle();
-      expect(find.text('已经做完的事'), findsNothing);
-      expect(find.text('已完成 1 项'), findsOneWidget);
-    });
+    // Expansion is intentionally not persisted. Unmounting first is what a
+    // restart actually looks like, since pumping an identical tree would reuse
+    // the existing State.
+    await tester.tap(find.text('已完成 1 项'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await pumpTodoScreen(tester, todoStore: store);
+    await tester.pumpAndSettle();
+    expect(find.text('已经做完的事'), findsNothing);
   });
-}
 
-/// Silent engine stub so todo tests don't need an audio device.
-class _StubAmbientEngine implements AmbientEngine {
-  @override
-  Future<void> init() async {}
+  testWidgets('wide layout folds done todos behind the same header', (
+    tester,
+  ) async {
+    final store = TodoStore()..add('未完成的事');
+    await pumpTodoScreen(tester, todoStore: store, width: 1200);
+    expect(find.textContaining('已完成'), findsNothing);
 
-  @override
-  Future<void> loadTrack(AmbientTrack track) async {}
+    // The grid uses the same collapsible done section as the list, so a
+    // finished todo starts behind the header and is revealed on tap.
+    final done = TodoStore()
+      ..add('未完成的事')
+      ..add('已经做完的事');
+    done.toggle(done.items[1].id);
+    await pumpTodoScreen(tester, todoStore: done, width: 1200);
+    expect(find.text('已完成 1 项'), findsOneWidget);
+    expect(find.text('已经做完的事'), findsNothing);
 
-  @override
-  void pause() {}
+    await tester.tap(find.text('已完成 1 项'));
+    await tester.pumpAndSettle();
+    expect(find.text('已经做完的事'), findsOneWidget);
+  });
 
-  @override
-  void play() {}
+  testWidgets(
+    'wide done cards hide description, dim more, and fold away after 30 days',
+    (tester) async {
+      final recent = TodoStore()
+        ..add('未完成的事')
+        ..add('刚做完的事');
+      final recentId = recent.items[1].id;
+      recent.toggle(recentId);
+      recent.update(recentId, description: '不该出现在已完成卡片里的描述');
 
-  @override
-  void setVolume(double volume) {}
+      await pumpTodoScreen(tester, todoStore: recent, width: 1200);
+      expect(find.text('已完成 1 项'), findsOneWidget);
+      await tester.tap(find.text('已完成 1 项'));
+      await tester.pumpAndSettle();
+      expect(find.text('刚做完的事'), findsOneWidget);
+      expect(find.textContaining('不该出现在已完成卡片里的描述'), findsNothing);
+      // The whole done card is dimmed (0.5), unlike narrow rows.
+      expect(
+        find.byWidgetPredicate((w) => w is Opacity && w.opacity == 0.5),
+        findsOneWidget,
+      );
 
-  @override
-  Future<void> stop() async {}
-
-  @override
-  Future<void> playChime() async {}
-
-  @override
-  Future<void> dispose() async {}
+      // Same todo with a completion date 31 days ago: archived from wide view.
+      final old = DateTime.now().subtract(const Duration(days: 31));
+      final raw = [for (final item in recent.items) item.toJson()];
+      raw.firstWhere((e) => e['title'] == '刚做完的事')['completedAt'] = old
+          .toIso8601String();
+      SharedPreferences.setMockInitialValues({'todos_v1': jsonEncode(raw)});
+      final oldStore = TodoStore();
+      await oldStore.load(await SharedPreferences.getInstance());
+      await pumpTodoScreen(tester, todoStore: oldStore, width: 1200);
+      expect(find.text('刚做完的事'), findsNothing);
+      expect(find.textContaining('已完成'), findsNothing);
+    },
+  );
 }

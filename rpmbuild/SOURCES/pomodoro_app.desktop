@@ -1,8 +1,10 @@
 [Desktop Entry]
-Name=Pomodoro
-Comment=A Material Design 3 Pomodoro timer app
-Exec=/opt/pomodoro_app/tomato
+Name=番茄钟
+Name[en]=Pomodoro
+Comment=任务驱动的番茄钟计时器
+Comment[en]=A Material Design 3 Pomodoro timer with task-driven focus
+Exec=/opt/pomodoro_app/pomodoro_app
 Icon=pomodoro_app
 Type=Application
-Categories=Productivity;Utility;
+Categories=Utility;Office;
 Terminal=false

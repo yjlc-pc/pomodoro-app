@@ -1,0 +1,21 @@
+name: m3e_player_metadata
+description: Optional metadata and embedded-cover-art reader for m3e_player.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.8.0
+  flutter: ">=3.32.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  m3e_player:
+    path: ../m3e_player
+  # Pure Dart tag parser: ID3v1/v2, FLAC/Vorbis, MP4, OGG, APE, RIFF.
+  audio_metadata_reader: ^1.8.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0

@@ -1,0 +1,28 @@
+name: m3e_player_media_kit
+description: media_kit PlaybackEngine adapter for m3e_player. Audio on every desktop platform; video where libmpv is available.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.8.0
+  flutter: ">=3.32.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  m3e_player:
+    path: ../m3e_player
+  # Pure-FFI. media_kit itself ships no native build steps — it loads the
+  # platform's libmpv at runtime. Deliberately NOT depending on
+  # media_kit_video: that package's Linux build hard-requires the mpv
+  # development headers (pkg-config mpv), which many desktops do not have and
+  # which cannot be installed without root. Hosts that DO have libmpv dev files
+  # can add media_kit_video themselves and pass a custom surface builder.
+  media_kit: ^1.2.0
+  # Direct FFI, used only to normalise LC_NUMERIC before libmpv loads.
+  ffi: ^2.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0

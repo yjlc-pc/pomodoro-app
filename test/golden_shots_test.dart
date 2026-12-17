@@ -1,14 +1,21 @@
 // Generates reference screenshots for visual review.
 //
-// This file deliberately contains NO `expect(..., matchesGoldenFile(...))`
-// assertions. PNG rendering differs between machines (font rasterisation,
-// GPU/skia build), so a golden assertion turns every Flutter upgrade into a
-// wall of false failures. The PNGs are here as *reference images to look at*,
+// Nothing here is a regression gate. PNG rendering differs between machines
+// (font rasterisation, GPU/skia build), so a plain golden assertion turns every
+// Flutter upgrade into a wall of false failures. The `matchesGoldenFile` call
+// below is therefore gated behind GOLDEN_WRITE, which makes it the *writer*,
+// not an assertion: on a normal `flutter test` run this file only builds the
+// tree and checks it does not throw. The PNGs are reference images to look at,
 // regenerated on demand —
 //
-//   GOLDEN_WRITE=1 flutter test test/golden_shots_test.dart
+//   GOLDEN_WRITE=1 flutter test --update-goldens test/golden_shots_test.dart
 //
-// and reviewed side by side, not as an automatic gate.
+// (`--update-goldens` is required: without it the writer compares and fails on
+// any pixel difference instead of overwriting.) Reviewed side by side, not as
+// an automatic gate.
+//
+// The wrist viewport is logical 160x160 (320px @ dpr 2); it exists to check the
+// wrist branch of MainShell (icon rail nav, no app bar).
 //
 // Known limitation: flutter_tester rasterises shadows *without blur*, so every
 // elevated surface (Card at elevation 1, FAB at elevation 6) shows as a hard
@@ -23,30 +30,70 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show FontLoader;
+import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pomodoro_app/src/audio/ambient_player.dart';
-import 'package:pomodoro_app/src/models/focus_stats_store.dart';
-import 'package:pomodoro_app/src/models/todo_store.dart';
-import 'package:pomodoro_app/src/screens/main_shell.dart';
-import 'package:pomodoro_app/src/settings/settings_controller.dart';
-import 'package:pomodoro_app/src/theme/app_theme.dart';
-import 'package:pomodoro_app/src/timer/pomodoro_settings.dart';
-import 'package:pomodoro_app/src/timer/pomodoro_timer.dart';
+import 'package:m3e_player/m3e_player.dart';
+import 'package:pomodoro_app/src/features/music/domain/music_controller.dart';
+import 'package:pomodoro_app/src/features/stats/domain/focus_stats_store.dart';
+import 'package:pomodoro_app/src/features/todos/domain/todo_store.dart';
+import 'package:pomodoro_app/src/app/main_shell.dart';
+import 'package:pomodoro_app/src/features/settings/domain/settings_controller.dart';
+import 'package:pomodoro_app/src/core/theme/app_theme.dart';
+import 'package:pomodoro_app/src/features/timer/domain/pomodoro_settings.dart';
+import 'package:pomodoro_app/src/features/timer/domain/pomodoro_timer.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:pomodoro_app/l10n/app_localizations.dart';
 
 /// Whether to write PNGs. Read from the environment rather than a
 /// `--dart-define`, which does not reach the test isolate.
 final bool _write = Platform.environment['GOLDEN_WRITE'] == '1';
 
-/// Widths that exercise compact, medium and expanded layouts.
-const List<double> _widths = <double>[390, 840, 1440];
+/// One window to render: logical size, device pixel ratio, and whether the
+/// width lands in [MainShell]'s wrist branch.
+class _Viewport {
+  const _Viewport({
+    required this.width,
+    required this.height,
+    required this.dpr,
+    required this.wrist,
+  });
 
-const double _height = 900;
+  /// Logical width.
+  final double width;
+
+  /// Logical height.
+  final double height;
+
+  final double dpr;
+
+  final bool wrist;
+}
+
+/// Compacts, medium and expanded widths, plus a wrist-sized window.
+const List<_Viewport> _viewports = <_Viewport>[
+  _Viewport(width: 390, height: 900, dpr: 1.0, wrist: false),
+  _Viewport(width: 840, height: 900, dpr: 1.0, wrist: false),
+  _Viewport(width: 1440, height: 900, dpr: 1.0, wrist: false),
+  _Viewport(width: 160, height: 160, dpr: 2.0, wrist: true),
+];
 
 /// Destinations in [MainShell] order.
 const List<String> _destinations = <String>['计时', '待办', '统计', '历史'];
+
+/// Taps the navigation affordance for `label`.
+///
+/// Wide layouts show the destination labels as text; the wrist branch renders
+/// a 36dp icon rail whose items carry a tooltip instead.
+Future<void> selectDestination(
+  WidgetTester tester,
+  String label, {
+  required bool wrist,
+}) async {
+  final finder = wrist ? find.byTooltip(label).last : find.text(label).last;
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
 
 void main() {
   late DateTime now;
@@ -96,10 +143,7 @@ void main() {
     final stats = FocusStatsStore(clock: clock);
     await stats.load(prefs);
     for (var day = 1; day <= 21; day++) {
-      await stats.record(
-        DateTime(2023, 12, 11 + day),
-        day.isEven ? 50 : 100,
-      );
+      await stats.record(DateTime(2023, 12, 11 + day), day.isEven ? 50 : 100);
     }
     addTearDown(stats.dispose);
 
@@ -107,60 +151,67 @@ void main() {
     await settings.load(prefs);
     addTearDown(settings.dispose);
 
-    final ambient = AmbientPlayer(engine: _SilentEngine());
-    await ambient.init();
+    // No libmpv in the test VM: the no-op engine keeps the screenshots
+    // deterministic and device-free.
+    final music = MusicController(
+      player: PlayerController(NoopPlaybackEngine()),
+    );
+    addTearDown(music.dispose);
 
     Widget app({required Brightness brightness}) => MultiProvider(
-          providers: [
-            ChangeNotifierProvider.value(value: timer),
-            ChangeNotifierProvider.value(value: todoStore),
-            ChangeNotifierProvider.value(value: stats),
-            ChangeNotifierProvider.value(value: ambient),
-            ChangeNotifierProvider.value(value: settings),
-          ],
-          child: MaterialApp(
-            debugShowCheckedModeBanner: false,
-            theme: _withScreenshotFont(AppTheme.light()),
-            darkTheme: _withScreenshotFont(AppTheme.dark()),
-            themeMode:
-                brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
-            home: const MainShell(),
-          ),
-        );
+      providers: [
+        ChangeNotifierProvider.value(value: timer),
+        ChangeNotifierProvider.value(value: todoStore),
+        ChangeNotifierProvider.value(value: stats),
+        ChangeNotifierProvider.value(value: music),
+        ChangeNotifierProvider.value(value: settings),
+      ],
+      child: MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        debugShowCheckedModeBanner: false,
+        // The app bundles its own face, so the real themes are already
+        // what the screenshots should show.
+        theme: AppTheme.light(),
+        darkTheme: AppTheme.dark(),
+        themeMode: brightness == Brightness.dark
+            ? ThemeMode.dark
+            : ThemeMode.light,
+        home: const MainShell(),
+      ),
+    );
 
     return [
       for (final brightness in Brightness.values) app(brightness: brightness),
     ];
   }
 
-  testWidgets('capture every screen at every width, in both brightnesses',
-      (tester) async {
+  testWidgets('capture every screen at every width, in both brightnesses', (
+    tester,
+  ) async {
     final apps = await buildApp();
 
     for (final brightness in Brightness.values) {
-      for (final width in _widths) {
-        tester.view.physicalSize = Size(width, _height);
-        tester.view.devicePixelRatio = 1.0;
+      for (final viewport in _viewports) {
+        tester.view.physicalSize = Size(
+          viewport.width * viewport.dpr,
+          viewport.height * viewport.dpr,
+        );
+        tester.view.devicePixelRatio = viewport.dpr;
 
         for (var index = 0; index < _destinations.length; index++) {
           final label = _destinations[index];
           await tester.pumpWidget(apps[brightness.index]);
           await tester.pumpAndSettle();
 
-          // Tap the destination label in whichever navigation affordance this
-          // width renders.
-          await tester.tap(find.text(label).last);
-          await tester.pumpAndSettle();
+          await selectDestination(tester, label, wrist: viewport.wrist);
 
           final tone = brightness == Brightness.dark ? 'dark' : 'light';
-          final name =
-              'shots/${label}_${width.round()}w_$tone.png';
+          final name = 'shots/${label}_${viewport.width.round()}w_$tone.png';
 
           if (_write) {
-            await expectLater(
-              find.byType(MainShell),
-              matchesGoldenFile(name),
-            );
+            await expectLater(find.byType(MainShell), matchesGoldenFile(name));
           }
         }
       }
@@ -173,36 +224,21 @@ void main() {
 /// every [IconData] the Material library defines.
 const String _iconFamily = 'MaterialIcons';
 
-/// Primary family for screenshot text (Latin + digits).
-const String _latinFamily = 'ShotLatin';
-
-/// Fallback family holding the CJK ideographs.
-const String _cjkFamily = 'ShotCJK';
-
+/// The three weights the app bundles, in the order `pubspec.yaml` declares them.
+///
 /// `flutter_tester` loads no fonts on its own: without this every glyph renders
 /// as .notdef ("tofu") - icons, digits and Chinese alike - and the screenshots
 /// are useless for reviewing typography, which is most of what this app shows.
 ///
-/// Three separate loads, because no single file covers all three needs:
-///  - MaterialIcons comes from the Flutter SDK's material_fonts artifact, and
-///    must be registered under exactly that family name or every icon is a box;
-///  - a Latin face covers digits and the few Latin strings in the UI;
-///  - a CJK face covers the Chinese, which is nearly all of it.
-///
-/// The CJK face is deliberately a separate family rather than one font for
-/// everything: Android's DroidSansFallbackFull is the convenient single-file
-/// option but carries only ideographs, so pointing the whole type scale at it
-/// turns digits into boxes. Preferred over the ~19MB NotoSansCJK-*.ttc
-/// collections, which are not reliably loadable here.
-const List<String> _latinFontCandidates = <String>[
-  '/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf',
-  '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
-];
-
-const List<String> _cjkFontCandidates = <String>[
-  '/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf',
-  '/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf',
-  '/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc',
+/// Both the text face and the icons come from the same sources the shipped app
+/// uses: the text from this package's own declared assets, the icons from the
+/// Flutter SDK's material_fonts artifact. Nothing is substituted from the host,
+/// so a screenshot can no longer disagree with the real app because the machine
+/// happened to have Liberation Sans or Droid Sans Fallback installed.
+const List<String> _appFontAssets = <String>[
+  'assets/fonts/HarmonyOS_Sans_SC_Regular.ttf',
+  'assets/fonts/HarmonyOS_Sans_SC_Medium.ttf',
+  'assets/fonts/HarmonyOS_Sans_SC_Bold.ttf',
 ];
 
 /// Directory holding the SDK's bundled Material Icons font.
@@ -224,8 +260,37 @@ String? _materialFontsDir() {
   return null;
 }
 
-Future<bool> _loadFirstAvailable(
-    List<String> candidates, String family) async {
+Future<void> _loadFonts() async {
+  final iconsDir = _materialFontsDir();
+  if (iconsDir != null) {
+    await _loadFirstAvailable(<String>[
+      '$iconsDir/MaterialIcons-Regular.otf',
+    ], _iconFamily);
+  } else {
+    debugPrint('WARNING: material_fonts not found; icons will be tofu.');
+  }
+
+  // One FontLoader per family, with all bundled weights added to it: the
+  // typefaces carry their own weight metadata, so `FontWeight.w500` and `w700`
+  // resolve to the Medium and Bold files instead of being synthesised.
+  final loader = FontLoader(AppTheme.fontFamily);
+  var loaded = 0;
+  for (final asset in _appFontAssets) {
+    try {
+      loader.addFont(rootBundle.load(asset));
+      loaded++;
+    } catch (e) {
+      debugPrint('could not queue $asset: $e');
+    }
+  }
+  if (loaded == 0) {
+    debugPrint('WARNING: no bundled font loaded; screenshots will be tofu.');
+    return;
+  }
+  await loader.load();
+}
+
+Future<void> _loadFirstAvailable(List<String> candidates, String family) async {
   for (final path in candidates) {
     final file = File(path);
     if (!file.existsSync()) continue;
@@ -234,71 +299,13 @@ Future<bool> _loadFirstAvailable(
       final loader = FontLoader(family)
         ..addFont(Future<ByteData>.value(ByteData.sublistView(bytes)));
       await loader.load();
-      return true;
+      return;
     } catch (e) {
       debugPrint('could not load $family from $path: $e');
     }
   }
-  debugPrint('WARNING: no font loaded for family "$family"; '
-      'screenshots will show tofu for that script.');
-  return false;
-}
-
-Future<void> _loadFonts() async {
-  final iconsDir = _materialFontsDir();
-  if (iconsDir != null) {
-    await _loadFirstAvailable(
-      <String>['$iconsDir/MaterialIcons-Regular.otf'],
-      _iconFamily,
-    );
-  } else {
-    debugPrint('WARNING: material_fonts not found; icons will be tofu.');
-  }
-  await _loadFirstAvailable(_latinFontCandidates, _latinFamily);
-  await _loadFirstAvailable(_cjkFontCandidates, _cjkFamily);
-}
-
-/// Points [theme]'s type scale at the loaded CJK family.
-///
-/// Applied only here, not in `AppTheme`: the app deliberately relies on the
-/// platform's own CJK font (Noto Sans CJK / PingFang SC) rather than bundling
-/// one, and that decision should not change just to satisfy the test renderer.
-ThemeData _withScreenshotFont(ThemeData theme) {
-  return theme.copyWith(
-    textTheme: theme.textTheme.apply(
-      fontFamily: _latinFamily,
-      fontFamilyFallback: <String>[_cjkFamily],
-    ),
-    primaryTextTheme: theme.primaryTextTheme.apply(
-      fontFamily: _latinFamily,
-      fontFamilyFallback: <String>[_cjkFamily],
-    ),
+  debugPrint(
+    'WARNING: no font loaded for family "$family"; '
+    'screenshots will show tofu for that script.',
   );
-}
-
-/// Audio engine stub: the screenshots must not need a sound device.
-class _SilentEngine implements AmbientEngine {
-  @override
-  Future<void> init() async {}
-
-  @override
-  Future<void> loadTrack(AmbientTrack track) async {}
-
-  @override
-  void play() {}
-
-  @override
-  void pause() {}
-
-  @override
-  Future<void> stop() async {}
-
-  @override
-  void setVolume(double volume) {}
-
-  @override
-  Future<void> playChime() async {}
-
-  @override
-  Future<void> dispose() async {}
 }

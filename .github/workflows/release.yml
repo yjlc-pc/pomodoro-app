@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  linux-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev rpm
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Linux release
+        run: |
+          flutter pub get
+          flutter gen-l10n
+          flutter build linux --release
+
+      - name: Package tar.gz and RPM
+        env:
+          MAKE_RPM: '1'
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ./scripts/package-linux.sh build/linux/x64/release/bundle "$VERSION" dist
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+  android-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Android release APK
+        run: |
+          flutter pub get
+          flutter gen-l10n
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk \
+            "pomodoro_app-${GITHUB_REF_NAME#v}-android.apk"
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: pomodoro_app-*-android.apk
+          generate_release_notes: true
