@@ -28,7 +28,15 @@ if [[ "${MAKE_RPM:-0}" == "1" ]]; then
   command -v rpmbuild >/dev/null || { echo "rpmbuild not found" >&2; exit 1; }
   rm -rf "rpmbuild/BUILD/pomodoro_app-${VERSION}-build"
   rpmbuild --define "_topdir $(pwd)/rpmbuild" -bb rpmbuild/SPECS/pomodoro_app.spec
-  RPM="$(ls -t rpmbuild/RPMS/x86_64/pomodoro_app-${VERSION}-1.*.x86_64.rpm 2>/dev/null | head -1)"
+  # The release suffix varies by distro (`-1.x86_64` on Fedora, `-1.fc45.x86_64`
+  # locally), so match any release starting with 1 instead of assuming a dot.
+  RPM=""
+  for candidate in rpmbuild/RPMS/x86_64/pomodoro_app-"${VERSION}"-1*.x86_64.rpm; do
+    [[ -f "$candidate" ]] || continue
+    if [[ -z "$RPM" || "$candidate" -nt "$RPM" ]]; then
+      RPM="$candidate"
+    fi
+  done
   [[ -n "$RPM" ]] || { echo "no RPM produced for $VERSION" >&2; exit 1; }
   cp "$RPM" "$OUT_DIR/"
   echo "rpm: $OUT_DIR/$(basename "$RPM")"
