@@ -9,9 +9,10 @@ import '../domain/todo_store.dart';
 /// three lines of text instead of three modals, and the input sits at the top of
 /// the list where the new item appears rather than in a corner.
 class QuickAddTodo extends StatefulWidget {
-  const QuickAddTodo({super.key, this.autofocus = false});
+  const QuickAddTodo({super.key, this.autofocus = false, this.radius = 12});
 
   final bool autofocus;
+  final double radius;
 
   @override
   State<QuickAddTodo> createState() => _QuickAddTodoState();
@@ -63,7 +64,7 @@ class _QuickAddTodoState extends State<QuickAddTodo> {
               fillColor: scheme.surfaceContainerLow,
               contentPadding: const EdgeInsets.symmetric(vertical: 14),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(widget.radius),
                 borderSide: BorderSide.none,
               ),
             ),

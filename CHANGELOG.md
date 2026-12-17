@@ -7,6 +7,7 @@
 - **Android music library via SAF**: adding a music folder opens the system folder picker and copies the chosen audio into app-private storage, reusing the existing scanner.
 - **Android media notification & background playback**: `audio_service` bridges the embedded `m3e_player` controller to the media notification, lock screen and headset controls; Android builds bundle media_kit's audio-only libmpv via `media_kit_libs_android_audio`.
 - **Wide-screen done todos**: finished cards use tighter padding, hide the description, drop to 50% opacity and fold away from the wide done grid after 30 days (stored data and the narrow layout are unchanged); `TodoItem` gained `completedAt`. The timer sidebar's done rows share the same compact retired treatment.
+- **Timer sidebar redesign**: pending todos render as soft full-width cards; completed todos collect into quiet tonal tags (check restores, label opens detail, collapsible, last 30 days); quick-add gets pill geometry.
 - **Architecture refactor**: code is organized feature-first under `lib/src/features/{timer,todos,stats,history,settings,music}` (`domain` / `data` / `platform` / `presentation`) plus `lib/src/app` bootstrap/shell and `lib/src/core` shared widgets; large screens were split into focused widgets, shared todo retirement/section rules were extracted, and `docs/architecture.md` documents the conventions. UI and behavior are unchanged.
 - Roadmap: phone ↔ desktop sync deliberately deferred; focus stays on Android parity.
 
