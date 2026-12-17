@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -25,26 +26,39 @@ BRANCH = sys.argv[2] if len(sys.argv) > 2 else "main"
 API = "https://api.github.com"
 
 
-def api(method, path, data=None):
+def api(method, path, data=None, attempts=5):
     body = json.dumps(data).encode() if data is not None else None
-    req = urllib.request.Request(
-        API + path,
-        data=body,
-        method=method,
-        headers={
-            "Authorization": f"Bearer {TOKEN}",
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            raw = resp.read()
-            return json.loads(raw) if raw else None
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")
-        raise RuntimeError(f"{method} {path} -> {e.code}: {detail}") from None
+    last_error = None
+    for attempt in range(attempts):
+        req = urllib.request.Request(
+            API + path,
+            data=body,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {TOKEN}",
+                "Accept": "application/vnd.github+json",
+                "Content-Type": "application/json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                raw = resp.read()
+                return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")
+            if e.code >= 500 and attempt + 1 < attempts:
+                last_error = f"{method} {path} -> {e.code}: {detail}"
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise RuntimeError(f"{method} {path} -> {e.code}: {detail}") from None
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+            last_error = f"{method} {path} -> {e}"
+            if attempt + 1 < attempts:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise
+    raise RuntimeError(last_error or f"{method} {path} failed")
 
 
 def git(*args, binary=False):
