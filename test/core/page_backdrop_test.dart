@@ -16,7 +16,7 @@ import 'package:pomodoro_app/src/core/widgets/page_backdrop.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'support/silent_music.dart';
+import '../support/silent_music.dart';
 import 'package:pomodoro_app/l10n/app_localizations.dart';
 
 /// Smallest valid PNG: a single 1x1 transparent pixel.

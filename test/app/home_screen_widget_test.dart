@@ -7,7 +7,7 @@ import 'package:pomodoro_app/src/features/timer/domain/pomodoro_settings.dart';
 import 'package:pomodoro_app/src/features/timer/domain/pomodoro_timer.dart';
 import 'package:provider/provider.dart';
 
-import 'support/silent_music.dart';
+import '../support/silent_music.dart';
 import 'package:pomodoro_app/l10n/app_localizations.dart';
 
 void main() {

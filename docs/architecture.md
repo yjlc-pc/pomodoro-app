@@ -47,6 +47,15 @@ lib/
         presentation/                # MusicButton 播放器界面
 ```
 
+test/
+  app/                               # 主壳/整页 widget 测试
+  core/                              # 通用组件与主题测试
+  features/<feature>/                # 与 lib/src/features 对应的领域/界面测试
+  golden_shots_test.dart             # 四页 × 多尺寸 × 明暗参考截图（GOLDEN_WRITE=1 生成）
+  shots/                             # 参考截图
+  support/                           # 测试辅助（静音音乐引擎等）
+```
+
 ## 依赖方向
 
 - `presentation` 可以依赖本 feature 的 `domain`、其他 feature 的 `domain`（只读状态）以及 `core`。
